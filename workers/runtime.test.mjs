@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker,{tools,execute,checkUpstream,upstream,handleRequest,MAX_BINARY_UPLOAD_BYTES} from './index.mjs';
+import worker,{tools,execute,checkUpstream,upstream,handleRequest,binaryUploadLimit,DEFAULT_BINARY_UPLOAD_BYTES} from './index.mjs';
 import c from './catalog.json' with {type:'json'};
 const env={MCP_SERVICE_TOKEN:'fixture-service',APPFOLIO_VHOST:'fixture',APPFOLIO_DB_CLIENT_ID:'fixture-id',APPFOLIO_DB_CLIENT_SECRET:'fixture-secret',APPFOLIO_DB_DEVELOPER_ID:'fixture-developer',APPFOLIO_CLIENT_ID:'fixture-report-id',APPFOLIO_CLIENT_SECRET:'fixture-report-secret'};
 let calls=[];const fixture=async(url,init)=>{calls.push({url,init});return Response.json({data:[{fixture:true}],next_page_path:'/api/v0/properties?page[number]=2'});};
@@ -114,7 +114,7 @@ test('binary route validates authentication, account, operation, approval and si
     [binaryRequest(file.length,file), {...practice, APPFOLIO_ENABLE_WRITES:false}, true, 404],
     [binaryRequest(file.length,file,attachment,{Authorization:'Bearer wrong'}), practice, true, 401],
     [binaryRequest(file.length,file,attachment,{Origin:'https://fixture.invalid'}), practice, true, 403],
-    [binaryRequest(MAX_BINARY_UPLOAD_BYTES+1,file), practice, true, 413],
+    [binaryRequest(DEFAULT_BINARY_UPLOAD_BYTES+1,file), practice, true, 413],
     [binaryRequest(0,file), practice, true, 411],
     [binaryRequest(file.length,file,{...attachment, authorization_confirmed:false}), practice, true, 403],
     [binaryRequest(file.length,file,{operation_id:'get_properties'}), practice, true, 400],
@@ -125,6 +125,26 @@ test('binary route validates authentication, account, operation, approval and si
     const response=await handleRequest(request,settings,forbidden,{binaryUploads});
     assert.equal(response.status,status,await response.text());
   }
+});
+
+test('the host can raise or lower the binary cap and invalid overrides fail', async () => {
+  assert.equal(binaryUploadLimit(),1_000_000_000);
+  assert.equal(binaryUploadLimit('2000000000'),2_000_000_000);
+  for(const invalid of ['', '0', '-1', '1.5', '1e9', '9007199254740992']){
+    assert.throws(()=>binaryUploadLimit(invalid),/APPFOLIO_MAX_BINARY_UPLOAD_BYTES/);
+  }
+  const file=Buffer.from('abc');
+  const maxBinaryUploadBytes=binaryUploadLimit('3');
+  const options={binaryUploads:true,maxBinaryUploadBytes};
+  const oversized=await handleRequest(binaryRequest(4,file),practice,
+    ()=>assert.fail('Request reached upstream'),options);
+  assert.equal(oversized.status,413);
+  assert.equal((await oversized.json()).error,'File exceeds 3 bytes');
+  const accepted=await handleRequest(binaryRequest(3,file),practice,async(_url,init)=>{
+    for await(const _chunk of init.body) { /* Drain the simulated request. */ }
+    return Response.json({Id:'fixture-attachment'},{status:201});
+  },options);
+  assert.equal(accepted.status,201);
 });
 
 test('binary uploads preserve the file and form fields in the upstream multipart request', async () => {
@@ -153,16 +173,16 @@ test('binary uploads preserve the file and form fields in the upstream multipart
 test('binary upload streams exactly 1 GB and rejects a truncated body with an unknown outcome', async () => {
   const block=Buffer.alloc(1_000_000,0x61);
   async function* file(){
-    for(let offset=0;offset<MAX_BINARY_UPLOAD_BYTES;offset+=block.length)yield block;
+    for(let offset=0;offset<DEFAULT_BINARY_UPLOAD_BYTES;offset+=block.length)yield block;
   }
-  const response=await handleRequest(binaryRequest(MAX_BINARY_UPLOAD_BYTES,ReadableStream.from(file())),practice,async(_url,init)=>{
+  const response=await handleRequest(binaryRequest(DEFAULT_BINARY_UPLOAD_BYTES,ReadableStream.from(file())),practice,async(_url,init)=>{
     let fileBytes=0;
     let multipartBytes=0;
     for await(const chunk of init.body){
       if(chunk===block)fileBytes+=chunk.length;
       multipartBytes+=chunk.length;
     }
-    assert.equal(fileBytes,MAX_BINARY_UPLOAD_BYTES);
+    assert.equal(fileBytes,DEFAULT_BINARY_UPLOAD_BYTES);
     assert.equal(multipartBytes,Number(init.headers['Content-Length']));
     return Response.json({Id:'fixture-attachment'},{status:201});
   },{binaryUploads:true});

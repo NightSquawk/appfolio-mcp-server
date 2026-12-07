@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
 import { pipeline, Readable } from 'node:stream';
-import { handleRequest } from './index.mjs';
+import { binaryUploadLimit, handleRequest } from './index.mjs';
 
 function sendBinary(url, { method, headers, body, signal }) {
   return new Promise((resolve, reject) => {
@@ -24,6 +24,7 @@ function sendBinary(url, { method, headers, body, signal }) {
 // index.mjs and catalog.json come from appfolio-mcp-server/workers at deployment.
 const { listen, port, sources, credentials } =
   JSON.parse(readFileSync('/run/secrets/appfolio.json', 'utf8'));
+const maxBinaryUploadBytes = binaryUploadLimit(process.env.APPFOLIO_MAX_BINARY_UPLOAD_BYTES);
 const allowed = new Set(sources);
 const server = http.createServer(
   { maxHeaderSize: 16384, headersTimeout: 10000, requestTimeout: 30 * 60 * 1000 },
@@ -53,6 +54,7 @@ const server = http.createServer(
           binaryUploads: true,
           binaryBody: isUpload ? req.iterator({ destroyOnReturn: false }) : undefined,
           binaryFetcher: sendBinary,
+          maxBinaryUploadBytes,
         });
       if (isUpload && !response.ok) res.setHeader('Connection', 'close');
       res.writeHead(response.status, Object.fromEntries(response.headers));

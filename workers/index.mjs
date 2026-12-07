@@ -2,7 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import catalog from './catalog.json' with {type:'json'};
 const MAX_INPUT=32768, MAX_UPSTREAM=1048576, MAX_ROWS=100;
 const MAX_FILE=1024*1024, MAX_BASE64=4*Math.ceil(MAX_FILE/3);
-export const MAX_BINARY_UPLOAD_BYTES = 1_000_000_000;
+export const DEFAULT_BINARY_UPLOAD_BYTES = 1_000_000_000;
 const BINARY_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 const WRITE_METHODS=new Set(['POST','PUT','PATCH','DELETE']);
 const account=env=>env.APPFOLIO_ACCOUNT_MODE==='production'?'production':env.APPFOLIO_ACCOUNT_MODE==='practice'?'Practice':null;
@@ -182,14 +182,21 @@ export async function execute(name,a,env,fetcher=fetch,binary){
  }fail();
 }
 const json=(v,status=200)=>new Response(JSON.stringify(v),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
+export function binaryUploadLimit(value=DEFAULT_BINARY_UPLOAD_BYTES){
+ const limit=typeof value==='string'&&/^[1-9][0-9]*$/.test(value)?Number(value):value;
+ if(!Number.isSafeInteger(limit)||limit<1||limit>Number.MAX_SAFE_INTEGER-MAX_INPUT){
+  throw Error('APPFOLIO_MAX_BINARY_UPLOAD_BYTES must be a positive whole number of bytes');
+ }
+ return limit;
+}
 let uploading=false;
-async function binaryUpload(req,env,fetcher,stream){
+async function binaryUpload(req,env,fetcher,stream,maxBytes){
  if(!writesEnabled(env))return json({error:'Not found'},404);
  if(req.headers.get('content-type')!=='application/octet-stream')return json({error:'Expected application/octet-stream'},415);
  const size=req.headers.get('content-length')??'';
  if(!/^[1-9][0-9]*$/.test(size)||!stream)return json({error:'Content-Length must be the positive file size'},411);
  const length=Number(size);
- if(length>MAX_BINARY_UPLOAD_BYTES)return json({error:`File exceeds ${MAX_BINARY_UPLOAD_BYTES} bytes`},413);
+ if(length>maxBytes)return json({error:`File exceeds ${maxBytes} bytes`},413);
  const metadata=req.headers.get('x-appfolio-upload')??'';
  if(!/^[A-Za-z0-9_-]{1,8192}$/.test(metadata))return json({error:'Expected base64url JSON in X-AppFolio-Upload'},400);
  let args;
@@ -222,7 +229,7 @@ export async function handleRequest(req,env,fetcher=fetch,options={}){
  const pathname=new URL(req.url).pathname;
  if(pathname!=='/mcp'&&!(options.binaryUploads&&pathname==='/attachment-upload'))return json({error:'Not found'},404);
  if(req.method!=='POST')return json({error:'Method refused'},405);
- if(pathname==='/attachment-upload')return binaryUpload(req,env,options.binaryFetcher??fetcher,options.binaryBody??req.body);
+ if(pathname==='/attachment-upload')return binaryUpload(req,env,options.binaryFetcher??fetcher,options.binaryBody??req.body,options.maxBinaryUploadBytes??DEFAULT_BINARY_UPLOAD_BYTES);
  let m;try{m=JSON.parse(await limitedText(req.body,MAX_INPUT+(writesEnabled(env)?MAX_BASE64:0)));}catch{return json({error:'Invalid or oversized request'},400);}
  if(!object(m)||m.jsonrpc!=='2.0'||typeof m.method!=='string'||Array.isArray(m.id)||object(m.id))return json({error:'Invalid JSON-RPC'},400);
  if(m.method==='notifications/initialized')return new Response(null,{status:202});

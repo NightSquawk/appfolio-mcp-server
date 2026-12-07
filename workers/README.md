@@ -13,7 +13,13 @@ or `practice`. Use a separate configuration and bearer for each account.
 
 The `/mcp` tool accepts inline Base64 attachments up to 1 MiB decoded. The Node
 adapter also serves `POST /attachment-upload` for files up to 1,000,000,000
-bytes. Send the raw file as `application/octet-stream` with `Content-Length`
+bytes by default. Set the `APPFOLIO_MAX_BINARY_UPLOAD_BYTES` environment
+variable to a positive whole number of bytes and restart the Node adapter to
+raise or lower this cap on a host. For example, set
+`APPFOLIO_MAX_BINARY_UPLOAD_BYTES=250000000` for a 250 MB cap. An invalid value
+prevents the adapter from starting.
+
+Send the raw file as `application/octet-stream` with `Content-Length`
 equal to its size. Use the service bearer for authentication and put Base64URL
 encoded UTF-8 JSON metadata in `X-AppFolio-Upload`.
 
